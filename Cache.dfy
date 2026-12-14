@@ -2,7 +2,7 @@ include "Eviction.dfy"
 
 class Memcached
 {
-  var capacity: nat
+  const capacity: nat
   var currentTime: nat
   var nextCas: nat
   var store: map<string, Entry>
@@ -42,7 +42,7 @@ class Memcached
     modifies this
     ensures Valid()
     ensures status == STORED
-    ensures capacity == old(capacity) && currentTime == old(currentTime)
+    ensures currentTime == old(currentTime)
     ensures key in Model() && Model()[key] == val
     ensures forall k :: k in Model() && k != key ==> k in old(Model()) && Model()[k] == old(Model())[k]
     ensures (key in old(store) || |old(store)| < capacity) ==> Model() == old(Model())[key := val]
@@ -89,7 +89,7 @@ class Memcached
     ensures key !in old(Model()) ==> res == Miss
     ensures Model() == old(Model())
     ensures res.Hit? ==> key in store && res.cas == store[key].cas
-    ensures nextCas == old(nextCas) && currentTime == old(currentTime) && capacity == old(capacity)
+    ensures nextCas == old(nextCas) && currentTime == old(currentTime)
     ensures forall k :: k in store ==>
               k in old(store) && store[k].val == old(store)[k].val &&
               store[k].expiresAt == old(store)[k].expiresAt && store[k].cas == old(store)[k].cas
@@ -115,7 +115,7 @@ class Memcached
     requires Valid()
     modifies this
     ensures Valid()
-    ensures currentTime == old(currentTime) && nextCas == old(nextCas) && capacity == old(capacity)
+    ensures currentTime == old(currentTime) && nextCas == old(nextCas)
     ensures key in old(Model()) ==> status == DELETED
     ensures key !in old(Model()) ==> status == NOT_FOUND
     ensures Model() == old(Model()) - {key}
@@ -131,7 +131,7 @@ class Memcached
     modifies this
     ensures Valid()
     ensures currentTime == old(currentTime) + n
-    ensures store == old(store) && nextCas == old(nextCas) && capacity == old(capacity)
+    ensures store == old(store) && nextCas == old(nextCas)
     ensures forall k :: k in Model() ==> k in old(Model()) && Model()[k] == old(Model())[k]
   {
     currentTime := currentTime + n;
@@ -143,13 +143,20 @@ class Memcached
     ensures Valid()
     ensures currentTime == old(currentTime)
     ensures !(key in old(store) && IsAlive(old(store)[key], old(currentTime))) ==>
-              status == NOT_FOUND && store == old(store) && nextCas == old(nextCas)
+              status == NOT_FOUND && store == old(store) && nextCas == old(nextCas) && Model() == old(Model())
     ensures (key in old(store) && IsAlive(old(store)[key], old(currentTime)) && old(store)[key].cas != token) ==>
-              status == EXISTS && store == old(store) && nextCas == old(nextCas)
+              status == EXISTS && store == old(store) && nextCas == old(nextCas) && Model() == old(Model())
     ensures (key in old(store) && IsAlive(old(store)[key], old(currentTime)) && old(store)[key].cas == token) ==>
-              status == STORED && Model() == old(Model())[key := val] &&
-              nextCas == old(nextCas) + 1 && key in store && store[key].cas == old(nextCas) &&
-              store[key].expiresAt == (if ttl == 0 then 0 else old(currentTime) + ttl)
+              status == STORED &&
+              Model() == old(Model())[key := val] &&
+              nextCas == old(nextCas) + 1 &&
+              store.Keys == old(store).Keys &&
+              key in store &&
+              store[key].val == val &&
+              store[key].cas == old(nextCas) &&
+              store[key].expiresAt == (if ttl == 0 then 0 else old(currentTime) + ttl) &&
+              store[key].lastUsed == old(currentTime) &&
+              (forall k :: k in store && k != key ==> k in old(store) && store[k] == old(store)[k])
   {
     if !(key in store && IsAlive(store[key], currentTime)) {
       return NOT_FOUND;
@@ -170,12 +177,21 @@ class Memcached
     requires Valid()
     modifies this
     ensures Valid()
-    ensures capacity == old(capacity) && currentTime == old(currentTime)
-    ensures key in old(Model()) ==> status == NOT_STORED && Model() == old(Model())
-    ensures key !in old(Model()) ==> status == STORED && key in Model() && Model()[key] == val
+    ensures currentTime == old(currentTime)
+    ensures key in old(Model()) ==>
+              status == NOT_STORED && store == old(store) && nextCas == old(nextCas) && Model() == old(Model())
+    ensures key !in old(Model()) ==>
+              status == STORED &&
+              key in Model() && Model()[key] == val &&
+              nextCas == old(nextCas) + 1 &&
+              key in store &&
+              store[key].cas == old(nextCas) &&
+              store[key].expiresAt == (if ttl == 0 then 0 else old(currentTime) + ttl) &&
+              store[key].lastUsed == old(currentTime)
     ensures (key !in old(Model()) && (key in old(store) || |old(store)| < capacity)) ==>
-              Model() == old(Model())[key := val]
+              Model() == old(Model())[key := val] && store.Keys == old(store).Keys + {key}
   {
+    InAbstractMap(store, key, currentTime);
     if key in store && IsAlive(store[key], currentTime) {
       return NOT_STORED;
     }
@@ -186,10 +202,21 @@ class Memcached
     requires Valid()
     modifies this
     ensures Valid()
-    ensures capacity == old(capacity) && currentTime == old(currentTime)
-    ensures key !in old(Model()) ==> status == NOT_STORED && Model() == old(Model())
-    ensures key in old(Model()) ==> status == STORED && Model() == old(Model())[key := val]
+    ensures currentTime == old(currentTime)
+    ensures key !in old(Model()) ==>
+              status == NOT_STORED && store == old(store) && nextCas == old(nextCas) && Model() == old(Model())
+    ensures key in old(Model()) ==>
+              status == STORED &&
+              Model() == old(Model())[key := val] &&
+              nextCas == old(nextCas) + 1 &&
+              store.Keys == old(store).Keys &&
+              key in store &&
+              store[key].cas == old(nextCas) &&
+              store[key].expiresAt == (if ttl == 0 then 0 else old(currentTime) + ttl) &&
+              store[key].lastUsed == old(currentTime) &&
+              (forall k :: k in store && k != key ==> k in old(store) && store[k] == old(store)[k])
   {
+    InAbstractMap(store, key, currentTime);
     if !(key in store && IsAlive(store[key], currentTime)) {
       return NOT_STORED;
     }

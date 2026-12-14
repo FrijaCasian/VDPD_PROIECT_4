@@ -33,16 +33,23 @@ method TestExpiryAndCas()
 {
   var cache := new Memcached(2);
 
+  var casMissing := cache.Cas("missing", "x", 0, 1);
+  assert casMissing == NOT_FOUND;
+
   var st1 := cache.Set("session_1", "alice", 10);
   assert st1 == STORED;
   var res1 := cache.Get("session_1");
   assert res1 == Hit("alice", 1);
 
-  // After 10 ticks the entry (ttl 10) has expired.
   cache.Tick(10);
   assert cache.currentTime == 10;
   InAbstractMap(cache.store, "session_1", cache.currentTime);
   assert "session_1" !in cache.Model();
+
+  
+  var casExpired := cache.Cas("session_1", "bob", 0, 1);
+  assert casExpired == NOT_FOUND;
+
   var resExpired := cache.Get("session_1");
   assert resExpired == Miss;
 
@@ -51,13 +58,11 @@ method TestExpiryAndCas()
   var res2 := cache.Get("counter");
   assert res2 == Hit("100", 2);
 
-  // CAS with the right token succeeds and issues a new token.
   var casOk := cache.Cas("counter", "101", 0, 2);
   assert casOk == STORED;
   var res3 := cache.Get("counter");
   assert res3 == Hit("101", 3);
 
-  // CAS with the old token is rejected.
   var casConflict := cache.Cas("counter", "999", 0, 2);
   assert casConflict == EXISTS;
 
@@ -66,9 +71,40 @@ method TestExpiryAndCas()
   var resConfig := cache.Get("config");
   assert resConfig == Hit("dark_mode", 4);
 
-  // The expired entry stays gone.
   var resGone := cache.Get("session_1");
   assert resGone == Miss;
+}
+
+method TestAddAndReplace()
+{
+  var cache := new Memcached(2);
+
+  var r0 := cache.Replace("a", "v0");
+  assert r0 == NOT_STORED;
+  assert cache.Model() == map[];
+
+  var a1 := cache.Add("a", "v1", 5);
+  assert a1 == STORED;
+  assert "a" in cache.Model() && cache.Model()["a"] == "v1";
+
+  var a2 := cache.Add("a", "v2");
+  assert a2 == NOT_STORED;
+  assert cache.Model()["a"] == "v1";
+
+  var r1 := cache.Replace("a", "v3", 5);
+  assert r1 == STORED;
+  assert cache.Model()["a"] == "v3";
+
+  cache.Tick(5);
+  InAbstractMap(cache.store, "a", cache.currentTime);
+  assert "a" !in cache.Model();
+
+  var rExp := cache.Replace("a", "v4");
+  assert rExp == NOT_STORED;
+
+  var aExp := cache.Add("a", "v_new");
+  assert aExp == STORED;
+  assert "a" in cache.Model() && cache.Model()["a"] == "v_new";
 }
 
 method TestLRU()
@@ -79,7 +115,6 @@ method TestLRU()
   var _ := lru.Set("k2", "v2");
   lru.Tick(1);
 
-  // k1 is alive (it never expires), so Get hits and refreshes its lastUsed.
   InAbstractMap(lru.store, "k1", lru.currentTime);
   assert "k1" in lru.Model();
   var g := lru.Get("k1");
@@ -89,7 +124,6 @@ method TestLRU()
   assert lru.store.Keys == {"k1", "k2"};
   assert lru.store["k2"].lastUsed < lru.store["k1"].lastUsed;
 
-  // The cache is full, so Set evicts the least recently used entry: k2.
   var _ := lru.Set("k3", "v3");
   assert lru.store.Keys == {"k1", "k3"};
   InAbstractMap(lru.store, "k1", lru.currentTime);
@@ -104,5 +138,6 @@ method Main()
   TestEmptyAndBasic();
   TestDeleteAndTick();
   TestExpiryAndCas();
+  TestAddAndReplace();
   TestLRU();
 }
