@@ -12,6 +12,17 @@ ghost function AbstractMap(store: map<string, Entry>, now: nat): map<string, str
   map k | k in store && IsAlive(store[k], now) :: store[k].val
 }
 
+lemma InAbstractMap(store: map<string, Entry>, k: string, now: nat)
+  ensures k in AbstractMap(store, now) <==> (k in store && IsAlive(store[k], now))
+{
+}
+
+lemma AbstractMapEmpty(now: nat)
+  ensures AbstractMap(map[], now) == map[]
+{
+  assert forall k :: k !in AbstractMap(map[], now);
+}
+
 lemma AbstractMapSet(store: map<string, Entry>, key: string, e: Entry, now: nat)
   requires IsAlive(e, now)
   ensures AbstractMap(store[key := e], now) == AbstractMap(store, now)[key := e.val]

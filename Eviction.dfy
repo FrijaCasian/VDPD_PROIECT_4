@@ -1,6 +1,5 @@
 include "Types.dfy"
 
-// Returns a key whose entry has the smallest lastUsed (the least recently used).
 method FindLRUVictim(store: map<string, Entry>) returns (victim: string)
   requires |store| > 0
   ensures victim in store

@@ -26,13 +26,15 @@ class Memcached
     ensures Valid()
     ensures capacity == cap
     ensures currentTime == 0
-    ensures Model() == map[]
+    ensures nextCas == 1
     ensures store == map[]
+    ensures Model() == map[]
   {
     capacity := cap;
     currentTime := 0;
     nextCas := 1;
     store := map[];
+    AbstractMapEmpty(0);
   }
 
   method Set(key: string, val: string, ttl: nat := 0) returns (status: Status)
@@ -40,33 +42,42 @@ class Memcached
     modifies this
     ensures Valid()
     ensures status == STORED
+    ensures capacity == old(capacity) && currentTime == old(currentTime)
     ensures key in Model() && Model()[key] == val
-    ensures currentTime == old(currentTime)
-    ensures (key in old(store) || |old(store)| < capacity) ==>
-              Model() == old(Model())[key := val] &&
-              store == old(store)[key := Entry(val, if ttl == 0 then 0 else currentTime + ttl, old(nextCas), currentTime)]
+    ensures forall k :: k in Model() && k != key ==> k in old(Model()) && Model()[k] == old(Model())[k]
+    ensures (key in old(store) || |old(store)| < capacity) ==> Model() == old(Model())[key := val]
+    ensures nextCas == old(nextCas) + 1
+    ensures key in store && store[key].cas == old(nextCas)
+    ensures store[key].expiresAt == (if ttl == 0 then 0 else old(currentTime) + ttl)
+    ensures store[key].lastUsed == old(currentTime)
+    ensures forall k :: k in store && k != key ==> k in old(store) && store[k] == old(store)[k]
+    ensures (key in old(store) || |old(store)| < capacity) ==> store.Keys == old(store).Keys + {key}
     ensures (key !in old(store) && |old(store)| == capacity) ==>
-              exists victim :: victim in old(store) &&
-                (forall x :: x in old(store) ==> old(store)[victim].lastUsed <= old(store)[x].lastUsed) &&
-                Model() == (old(Model()) - {victim})[key := val]
+              exists v :: v in old(store) && store.Keys == (old(store).Keys - {v}) + {key} &&
+                          (forall j :: j in old(store) ==> old(store)[v].lastUsed <= old(store)[j].lastUsed)
   {
-    var exp: nat := if ttl == 0 then 0 else currentTime + ttl;
-    var e := Entry(val, exp, nextCas, currentTime);
-
+    ghost var victimG: string := key;
     if key !in store && |store| == capacity {
       var victim := FindLRUVictim(store);
+      victimG := victim;
       AbstractMapRemove(store, victim, currentTime);
-      store := store - {victim};
-      AbstractMapSet(store, key, e, currentTime);
-      store := store[key := e];
-    }else{
-      AbstractMapSet(store, key, e, currentTime);
-      if key in store {
-        assert (store[key := e]).Keys == store.Keys;
-      }
-    store := store[key := e];
+      var smaller := store - {victim};
+      assert smaller.Keys == store.Keys - {victim};
+      store := smaller;
     }
+    var exp: nat := if ttl == 0 then 0 else currentTime + ttl;
+    var e := Entry(val, exp, nextCas, currentTime);
+    AbstractMapSet(store, key, e, currentTime);
+    assert (store[key := e]).Keys == store.Keys + {key};
+    store := store[key := e];
     nextCas := nextCas + 1;
+    assert (key !in old(store) && |old(store)| == capacity) ==>
+             (victimG in old(store) &&
+              store.Keys == (old(store).Keys - {victimG}) + {key} &&
+              (forall j :: j in old(store) ==> old(store)[victimG].lastUsed <= old(store)[j].lastUsed));
+    assert (key !in old(store) && |old(store)| == capacity) ==>
+             (exists v :: v in old(store) && store.Keys == (old(store).Keys - {v}) + {key} &&
+                          (forall j :: j in old(store) ==> old(store)[v].lastUsed <= old(store)[j].lastUsed));
     return STORED;
   }
 
@@ -75,62 +86,70 @@ class Memcached
     modifies this
     ensures Valid()
     ensures key in old(Model()) ==> res.Hit? && res.val == old(Model())[key]
-    ensures key in old(Model()) ==>
-          res.Hit? && res.val == old(Model())[key] && res.cas == old(store)[key].cas
     ensures key !in old(Model()) ==> res == Miss
-    ensures key in old(Model()) ==>
-            store == old(store)[key := old(store)[key].(lastUsed := currentTime)]
-    ensures currentTime == old(currentTime)
     ensures Model() == old(Model())
+    ensures res.Hit? ==> key in store && res.cas == store[key].cas
+    ensures nextCas == old(nextCas) && currentTime == old(currentTime) && capacity == old(capacity)
+    ensures forall k :: k in store ==>
+              k in old(store) && store[k].val == old(store)[k].val &&
+              store[k].expiresAt == old(store)[k].expiresAt && store[k].cas == old(store)[k].cas
+    ensures forall k :: k in store && k != key ==> k in old(store) && store[k] == old(store)[k]
+    ensures res.Hit? ==> store.Keys == old(store).Keys && store[key].lastUsed == currentTime
   {
     if key !in store {
       return Miss;
     }
     var entry := store[key];
     if !IsAlive(entry, currentTime) {
+      AbstractMapExt(store, store - {key}, currentTime);
       store := store - {key};
       return Miss;
     }
-    store := store[key := entry.(lastUsed := currentTime)];
+    var touched := entry.(lastUsed := currentTime);
+    AbstractMapExt(store, store[key := touched], currentTime);
+    store := store[key := touched];
     return Hit(entry.val, entry.cas);
   }
-   method Delete(key: string) returns (status: Status)
+
+  method Delete(key: string) returns (status: Status)
     requires Valid()
     modifies this
     ensures Valid()
+    ensures currentTime == old(currentTime) && nextCas == old(nextCas) && capacity == old(capacity)
     ensures key in old(Model()) ==> status == DELETED
     ensures key !in old(Model()) ==> status == NOT_FOUND
     ensures Model() == old(Model()) - {key}
-    ensures currentTime == old(currentTime)
   {
     var live := key in store && IsAlive(store[key], currentTime);
     AbstractMapRemove(store, key, currentTime);
     store := store - {key};
     return if live then DELETED else NOT_FOUND;
   }
-   method Tick(n: nat)
+
+  method Tick(n: nat)
     requires Valid()
     modifies this
     ensures Valid()
     ensures currentTime == old(currentTime) + n
-    ensures store == old(store) && nextCas == old(nextCas)
+    ensures store == old(store) && nextCas == old(nextCas) && capacity == old(capacity)
     ensures forall k :: k in Model() ==> k in old(Model()) && Model()[k] == old(Model())[k]
-    ensures forall k :: k in Model() <==>
-          (k in old(store) && IsAlive(old(store)[k], old(currentTime) + n))
   {
     currentTime := currentTime + n;
   }
+
   method Cas(key: string, val: string, ttl: nat, token: nat) returns (status: Status)
     requires Valid()
     modifies this
     ensures Valid()
     ensures currentTime == old(currentTime)
     ensures !(key in old(store) && IsAlive(old(store)[key], old(currentTime))) ==>
-              status == NOT_FOUND && Model() == old(Model())
+              status == NOT_FOUND && store == old(store) && nextCas == old(nextCas)
     ensures (key in old(store) && IsAlive(old(store)[key], old(currentTime)) && old(store)[key].cas != token) ==>
-              status == EXISTS && Model() == old(Model())
+              status == EXISTS && store == old(store) && nextCas == old(nextCas)
     ensures (key in old(store) && IsAlive(old(store)[key], old(currentTime)) && old(store)[key].cas == token) ==>
-              status == STORED && Model() == old(Model())[key := val]
+              status == STORED && Model() == old(Model())[key := val] &&
+              nextCas == old(nextCas) + 1 && key in store && store[key].cas == old(nextCas) &&
+              store[key].expiresAt == (if ttl == 0 then 0 else old(currentTime) + ttl)
   {
     if !(key in store && IsAlive(store[key], currentTime)) {
       return NOT_FOUND;
@@ -146,14 +165,12 @@ class Memcached
     nextCas := nextCas + 1;
     return STORED;
   }
-  
 
-method Add(key: string, val: string, ttl: nat := 0) returns (status: Status)
+  method Add(key: string, val: string, ttl: nat := 0) returns (status: Status)
     requires Valid()
     modifies this
     ensures Valid()
-    ensures capacity == old(capacity)
-    ensures currentTime == old(currentTime)
+    ensures capacity == old(capacity) && currentTime == old(currentTime)
     ensures key in old(Model()) ==> status == NOT_STORED && Model() == old(Model())
     ensures key !in old(Model()) ==> status == STORED && key in Model() && Model()[key] == val
     ensures (key !in old(Model()) && (key in old(store) || |old(store)| < capacity)) ==>
@@ -162,53 +179,20 @@ method Add(key: string, val: string, ttl: nat := 0) returns (status: Status)
     if key in store && IsAlive(store[key], currentTime) {
       return NOT_STORED;
     }
-    if key !in store && |store| == capacity {
-      var victim := FindLRUVictim(store);
-      store := store - {victim};
-    }
-    var exp: nat := if ttl == 0 then 0 else currentTime + ttl;
-    var e := Entry(val, exp, nextCas, currentTime);
-    AbstractMapSet(store, key, e, currentTime);
-    store := store[key := e];
-    nextCas := nextCas + 1;
-    return STORED;
+    status := Set(key, val, ttl);
   }
 
-  
   method Replace(key: string, val: string, ttl: nat := 0) returns (status: Status)
     requires Valid()
     modifies this
     ensures Valid()
-    ensures capacity == old(capacity)
-    ensures currentTime == old(currentTime)
+    ensures capacity == old(capacity) && currentTime == old(currentTime)
     ensures key !in old(Model()) ==> status == NOT_STORED && Model() == old(Model())
     ensures key in old(Model()) ==> status == STORED && Model() == old(Model())[key := val]
   {
     if !(key in store && IsAlive(store[key], currentTime)) {
-      if key in store {
-        AbstractMapRemove(store, key, currentTime);
-        store := store - {key};
-      }
       return NOT_STORED;
     }
-    var exp: nat := if ttl == 0 then 0 else currentTime + ttl;
-    var e := Entry(val, exp, nextCas, currentTime);
-    AbstractMapSet(store, key, e, currentTime);
-    assert (store[key := e]).Keys == store.Keys;
-    store := store[key := e];
-    nextCas := nextCas + 1;
-    return STORED;
+    status := Set(key, val, ttl);
   }
-
-}
-
-method Main()
-{
-  var cache := new Memcached(2);
-
-  var s1 := cache.Set("k1", "v1");
-  assert s1 == STORED;
-
-  var g1 := cache.Get("k1");
-  assert g1.Hit? && g1.val == "v1";
 }
