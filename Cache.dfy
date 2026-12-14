@@ -27,6 +27,7 @@ class Memcached
     ensures capacity == cap
     ensures currentTime == 0
     ensures Model() == map[]
+    ensures store == map[]
   {
     capacity := cap;
     currentTime := 0;
@@ -41,14 +42,30 @@ class Memcached
     ensures status == STORED
     ensures key in Model() && Model()[key] == val
     ensures currentTime == old(currentTime)
-    ensures (key in old(store) || |old(store)| < capacity) ==> Model() == old(Model())[key := val]
+    ensures (key in old(store) || |old(store)| < capacity) ==>
+              Model() == old(Model())[key := val] &&
+              store == old(store)[key := Entry(val, if ttl == 0 then 0 else currentTime + ttl, old(nextCas), currentTime)]
+    ensures (key !in old(store) && |old(store)| == capacity) ==>
+              exists victim :: victim in old(store) &&
+                (forall x :: x in old(store) ==> old(store)[victim].lastUsed <= old(store)[x].lastUsed) &&
+                Model() == (old(Model()) - {victim})[key := val]
   {
+    var exp: nat := if ttl == 0 then 0 else currentTime + ttl;
+    var e := Entry(val, exp, nextCas, currentTime);
+
     if key !in store && |store| == capacity {
       var victim := FindLRUVictim(store);
+      AbstractMapRemove(store, victim, currentTime);
       store := store - {victim};
+      AbstractMapSet(store, key, e, currentTime);
+      store := store[key := e];
+    }else{
+      AbstractMapSet(store, key, e, currentTime);
+      if key in store {
+        assert (store[key := e]).Keys == store.Keys;
+      }
+    store := store[key := e];
     }
-    var exp: nat := if ttl == 0 then 0 else currentTime + ttl;
-    store := store[key := Entry(val, exp, nextCas, currentTime)];
     nextCas := nextCas + 1;
     return STORED;
   }
@@ -58,7 +75,11 @@ class Memcached
     modifies this
     ensures Valid()
     ensures key in old(Model()) ==> res.Hit? && res.val == old(Model())[key]
+    ensures key in old(Model()) ==>
+          res.Hit? && res.val == old(Model())[key] && res.cas == old(store)[key].cas
     ensures key !in old(Model()) ==> res == Miss
+    ensures key in old(Model()) ==>
+            store == old(store)[key := old(store)[key].(lastUsed := currentTime)]
     ensures currentTime == old(currentTime)
     ensures Model() == old(Model())
   {
@@ -94,6 +115,8 @@ class Memcached
     ensures currentTime == old(currentTime) + n
     ensures store == old(store) && nextCas == old(nextCas)
     ensures forall k :: k in Model() ==> k in old(Model()) && Model()[k] == old(Model())[k]
+    ensures forall k :: k in Model() <==>
+          (k in old(store) && IsAlive(old(store)[k], old(currentTime) + n))
   {
     currentTime := currentTime + n;
   }
