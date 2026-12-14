@@ -124,10 +124,6 @@ class Memcached
     return STORED;
   }
   
-}
-
-  
-
 
 method Add(key: string, val: string, ttl: nat := 0) returns (status: Status)
     requires Valid()
@@ -182,6 +178,7 @@ method Add(key: string, val: string, ttl: nat := 0) returns (status: Status)
   }
 
 }
+
 method Main()
 {
   var cache := new Memcached(2);
