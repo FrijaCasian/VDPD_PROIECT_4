@@ -125,3 +125,70 @@ class Memcached
   }
   
 }
+
+  
+
+
+method Add(key: string, val: string, ttl: nat := 0) returns (status: Status)
+    requires Valid()
+    modifies this
+    ensures Valid()
+    ensures capacity == old(capacity)
+    ensures currentTime == old(currentTime)
+    ensures key in old(Model()) ==> status == NOT_STORED && Model() == old(Model())
+    ensures key !in old(Model()) ==> status == STORED && key in Model() && Model()[key] == val
+    ensures (key !in old(Model()) && (key in old(store) || |old(store)| < capacity)) ==>
+              Model() == old(Model())[key := val]
+  {
+    if key in store && IsAlive(store[key], currentTime) {
+      return NOT_STORED;
+    }
+    if key !in store && |store| == capacity {
+      var victim := FindLRUVictim(store);
+      store := store - {victim};
+    }
+    var exp: nat := if ttl == 0 then 0 else currentTime + ttl;
+    var e := Entry(val, exp, nextCas, currentTime);
+    AbstractMapSet(store, key, e, currentTime);
+    store := store[key := e];
+    nextCas := nextCas + 1;
+    return STORED;
+  }
+
+  
+  method Replace(key: string, val: string, ttl: nat := 0) returns (status: Status)
+    requires Valid()
+    modifies this
+    ensures Valid()
+    ensures capacity == old(capacity)
+    ensures currentTime == old(currentTime)
+    ensures key !in old(Model()) ==> status == NOT_STORED && Model() == old(Model())
+    ensures key in old(Model()) ==> status == STORED && Model() == old(Model())[key := val]
+  {
+    if !(key in store && IsAlive(store[key], currentTime)) {
+      if key in store {
+        AbstractMapRemove(store, key, currentTime);
+        store := store - {key};
+      }
+      return NOT_STORED;
+    }
+    var exp: nat := if ttl == 0 then 0 else currentTime + ttl;
+    var e := Entry(val, exp, nextCas, currentTime);
+    AbstractMapSet(store, key, e, currentTime);
+    assert (store[key := e]).Keys == store.Keys;
+    store := store[key := e];
+    nextCas := nextCas + 1;
+    return STORED;
+  }
+
+}
+method Main()
+{
+  var cache := new Memcached(2);
+
+  var s1 := cache.Set("k1", "v1");
+  assert s1 == STORED;
+
+  var g1 := cache.Get("k1");
+  assert g1.Hit? && g1.val == "v1";
+}
